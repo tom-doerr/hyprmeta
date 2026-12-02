@@ -379,6 +379,7 @@ windowrule {
 | `list` | metas, offsets and the workspaces they map to |
 | `current` | name of the active meta (exit 1 if monitors disagree or the offset is unnamed) |
 | `switch NAME [--create]` / `switch -` | show a meta on every monitor / go back |
+| `focus ADDRESS` | show the meta holding a window on every monitor and focus that window; with the daemon running, the windows each monitor's switch focuses on the way keep their "finished" marks |
 | `create NAME [--offset N]` | define a meta |
 | `remove NAME`, `rename OLD NEW` | bookkeeping only; windows are never touched (the picker renames with F2) |
 | `move NAME [--follow]` | move the focused window to the same monitor slot in another meta |

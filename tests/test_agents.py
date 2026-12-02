@@ -537,3 +537,37 @@ def test_armed_at_survives_a_daemon_restart(codex_world):
     t.restore({"windows": {"0xc": {"agents": [{"kind": "codex", "state": "running", "armed": True}]}}})
     t.tick(1110.0)  # an older snapshot without armed_at: any turn end counts
     assert asked[-1][2] == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# `hyprmeta focus`: windows the switch passes over keep their marks
+# --------------------------------------------------------------------------- #
+
+
+def test_a_guarded_focus_counts_only_the_target_and_the_window_left(world):
+    t, state, scan = world
+    scan(1001.0)
+    t.set_title("0xa", "✳ done", 1002.0)
+    t.tick(1006.0)
+    assert t.needs_attention(t.windows["0xa"])  # 0xa finished unseen; 0xme is focused
+    t.windows["0xt"] = ag.WindowState("0xt", 102, 15, "target", "taxes", last_focus_ts=900.0)
+    t.guard_focus("0xt", until=1012.0)
+    t.focus("0xa", 1010.0)  # a monitor's workspace switch focuses 0xa on the way
+    t.focus("0xt", 1010.1)  # ... then focuswindow reaches the target
+    assert t.needs_attention(t.windows["0xa"]), "passing over 0xa must not clear its mark"
+    assert t.windows["0xme"].last_focus_ts == 1010.0  # the window left counts as seen
+    assert t.windows["0xt"].last_focus_ts == 1010.1 and t.guard is None
+    t.focus("0xa", 1020.0)  # arrived: ordinary focus clears marks again
+    assert not t.needs_attention(t.windows["0xa"])
+
+
+def test_the_guard_runs_out_and_is_skipped_for_the_focused_window(world):
+    t, state, scan = world
+    scan(1001.0)
+    t.set_title("0xa", "✳ done", 1002.0)
+    t.tick(1006.0)
+    t.guard_focus("0xme", until=1050.0)  # already focused: nothing to guard
+    assert t.guard is None
+    t.guard_focus("0xgone", until=1012.0)  # the target never gets focus
+    t.focus("0xa", 1013.0)  # after `until`: an ordinary focus
+    assert not t.needs_attention(t.windows["0xa"]) and t.guard is None

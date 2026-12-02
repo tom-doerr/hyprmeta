@@ -13,6 +13,14 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
   `focusworkspaceoncurrentmonitor`, then focus + cursor restore. Monitors
   already on target are skipped so a no-op switch sends nothing (unless a
   remembered cursor spot must still be applied: then just `movecursor`).
+- **`focus ADDRESS` (Dec 2 2026; tools that jump to an agent's terminal use it):** ONE
+  batch = per-monitor workspace switch (`_workspace_dispatches`, shared with `switch`) +
+  `focuswindow` (Hyprland's focusWindow warps the cursor onto it: no movecursor). Each
+  monitor's switch focuses a window on the way, and a focus clears that window's mark, so
+  the CLI asks the daemon (`focus ADDRESS` on its socket): `tracker.guard_focus` makes only
+  the target and the window left count as seen until the target's focus event or
+  `FOCUS_GUARD_S`. No daemon = no tracker to guard: the CLI runs it directly. A live test
+  moves keyboard focus: only an unknown address (fails before any dispatch) is safe.
 - **Cursor memory per meta (user request, Oct 7 2026):** `Store.cursors[name]` =
   where the cursor was when you last LEFT `name` (`App.leave` / `leave_here`); a
   RECORDED switch warps there (`movecursor` = warp + `simulateMouseMovement()`, so

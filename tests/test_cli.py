@@ -733,3 +733,54 @@ def test_main_switch_remembers_the_cursor_of_the_meta_it_leaves(paths):
     assert cli.main(["switch", "home"], hypr=hypr) == 0
     assert fake.batches[-1][-1] == "movecursor 11 22"
     assert json.loads(state.read_text())["cursors"] == {"home": [11, 22], "taxes": [33, 44]}
+
+
+# --------------------------------------------------------------------------- #
+# focus: a window's meta on every monitor, then the window (`hyprmeta focus`)
+# --------------------------------------------------------------------------- #
+
+
+def test_focus_window_in_another_meta_shows_it_everywhere_then_focuses_it(tmp_path):
+    fake = FakeHyprctl(focused="DP-2", cursor=(3237, 4720))
+    fake.clients = [{"address": "0xt", "monitor": 2, "workspace": {"id": 16}}]
+    app = make_app(fake, tmp_path / "s.json", {"home": 0, "taxes": 10})
+    assert app.focus_window("0xt") == "taxes"
+    assert fake.batches == [[
+        "focusmonitor DP-1", "focusworkspaceoncurrentmonitor 14",
+        "focusmonitor DP-2", "focusworkspaceoncurrentmonitor 15",
+        "focusmonitor HDMI-A-1", "focusworkspaceoncurrentmonitor 16",
+        "focuswindow address:0xt",  # it warps the cursor onto the window: no movecursor
+    ]]
+    assert app.store.cursors["home"] == [3237, 4720]  # back in home, you land where you were
+    assert Store.load(tmp_path / "s.json").recent[0] == "taxes"
+
+
+def test_focus_window_in_the_current_meta_or_off_grid_only_focuses(tmp_path):
+    fake = FakeHyprctl()  # home (4 5 6) is shown
+    fake.clients = [{"address": "0xh", "workspace": {"id": 5}}, {"address": "0xs", "workspace": {"id": -98}}]
+    app = make_app(fake, tmp_path / "s.json", {"home": 0, "taxes": 10})
+    assert app.focus_window("0xh") == "home"
+    assert app.focus_window("0xs") is None  # a special workspace belongs to no meta
+    assert fake.batches == [["focuswindow address:0xh"], ["focuswindow address:0xs"]]
+    with pytest.raises(HyprmetaError, match="no window 0xgone"):
+        app.focus_window("0xgone")
+
+
+def test_focus_cli_goes_through_the_daemon_when_one_runs(paths, monkeypatch, capsys):
+    fake = FakeHyprctl()
+    fake.clients = [{"address": "0xt", "workspace": {"id": 16}}]
+    hypr = Hypr(fake)
+    assert cli.main(["init"], hypr=hypr) == 0
+    assert cli.main(["create", "taxes"], hypr=hypr) == 0
+    capsys.readouterr()
+    sent = []
+    monkeypatch.setattr(cli, "daemon_send", lambda cmd, timeout=1.0: sent.append((cmd, timeout)) or "ok taxes")
+    assert cli.main(["focus", "0xt"], hypr=hypr) == 0
+    assert sent == [("focus 0xt", 10.0)] and capsys.readouterr().out == "taxes\n"
+    assert fake.batches == []  # the daemon did it
+    monkeypatch.setattr(cli, "daemon_send", lambda cmd, timeout=1.0: "error: the picker is open")
+    assert cli.main(["focus", "0xt"], hypr=hypr) == 1
+    assert "daemon: error: the picker is open" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "daemon_send", lambda cmd, timeout=1.0: None)  # no daemon: direct
+    assert cli.main(["focus", "0xt"], hypr=hypr) == 0
+    assert fake.batches[-1][-1] == "focuswindow address:0xt" and capsys.readouterr().out == "taxes\n"

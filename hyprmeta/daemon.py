@@ -70,6 +70,9 @@ SCAN_INTERVAL_MS = 2000  # full scan: new/exited agents, Codex rollouts, stop co
 RESCAN_DEBOUNCE_MS = 150  # after a window opens, closes or moves
 SNAPSHOT_EVERY_SCANS = 5  # layout snapshot re-check every 10 s (+ after window open/close/move)
 PRUNE_EVERY_S = 3600
+# `hyprmeta focus`: how long the tracker may wait for the target's focus event
+# (socket2 delivers it after the batch; a stalled loop can take a while)
+FOCUS_GUARD_S = 2.0
 
 NAMESPACE = "hyprmeta"
 WIDTH = 560
@@ -533,6 +536,23 @@ class Picker:
         GLib.timeout_add(SCAN_INTERVAL_MS, self._periodic_scan)
         log.info("agent tracking on: %d windows, %s", len(self.tracker.windows), agents_file())
 
+    def focus_window(self, address: str) -> str:
+        """`hyprmeta focus ADDRESS`: the window's meta on every monitor, then the window.
+        Each monitor's workspace switch focuses a window on the way; the guard keeps
+        that from counting as having looked at it (it would clear a finished mark)."""
+        if self.win.get_visible():
+            return "error: the picker is open"
+        if self.tracker is not None:
+            self.tracker.guard_focus(address, time.time() + FOCUS_GUARD_S)
+        try:
+            app = App(self.hypr, Config.load(config_path()), Store.load(state_path()), state_path())
+            name = app.focus_window(address)
+        except HyprmetaError as exc:
+            if self.tracker is not None:
+                self.tracker.guard = None
+            return f"error: {exc}"
+        return f"ok {name or ''}".strip()
+
     def _codex_turn_ended(self, pids: list[int], title: str, since: float) -> bool | None:
         """The tracker's TurnEnded: Codex's own record of the thread's last turn end.
         The title names the thread; a TUI running its own threads holds the rollout."""
@@ -927,6 +947,8 @@ class CommandServer:
             p.cancel()  # close without choosing: previews are undone
         elif cmd == "ping":
             return "pong"
+        elif cmd.startswith("focus "):
+            return p.focus_window(cmd[len("focus "):].strip())
         elif cmd == "quit":
             GLib.idle_add(Gtk.main_quit)
         else:

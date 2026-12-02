@@ -549,11 +549,20 @@ class App:
         no workspace changes), and follow_mouse focuses the window under it.
         """
         mons = self.monitors()
-        if len(targets) != len(mons):
-            raise HyprmetaError(f"{len(targets)} target workspaces for {len(mons)} monitors")
         focused = next((m for m in mons if m.focused), mons[0])
         cx, cy = cursor if cursor is not None else self.hypr.cursor()
+        dispatches = self._workspace_dispatches(mons, targets)
+        if dispatches:
+            dispatches.append(f"focusmonitor {focused.name}")
+        if dispatches or cursor is not None:
+            dispatches.append(f"movecursor {cx} {cy}")
+        self.hypr.batch(dispatches)
 
+    @staticmethod
+    def _workspace_dispatches(mons: Sequence[Monitor], targets: Sequence[int]) -> list[str]:
+        """Dispatches that put targets[i] on monitor i, skipping monitors already there."""
+        if len(targets) != len(mons):
+            raise HyprmetaError(f"{len(targets)} target workspaces for {len(mons)} monitors")
         dispatches: list[str] = []
         for mon, ws in zip(mons, targets):
             if mon.active_ws == ws:
@@ -562,11 +571,34 @@ class App:
             # focusworkspaceoncurrentmonitor moves an existing workspace over
             # (if it lives elsewhere) and creates it if it does not exist yet.
             dispatches.append(f"focusworkspaceoncurrentmonitor {ws}")
+        return dispatches
+
+    def meta_of_workspace(self, ws: int) -> str | None:
+        """The meta whose slot `ws` is (None: off the grid, e.g. a special workspace)."""
+        for b in self.cfg.base:
+            if ws >= b and (name := self.store.name_for_offset(ws - b)) is not None:
+                return name
+        return None
+
+    def focus_window(self, address: str) -> str | None:
+        """Show the meta holding window `address` on every monitor and focus the window,
+        in ONE batch. `focuswindow` warps the cursor onto it, so follow_mouse keeps it
+        there. The meta left behind remembers the cursor spot, as a recorded switch does.
+        Returns the window's meta; None = off the grid (only the focus moves)."""
+        c = next((c for c in self.hypr.clients() if str(c.get("address")) == address), None)
+        if c is None:
+            raise HyprmetaError(f"no window {address}")
+        name = self.meta_of_workspace(int((c.get("workspace") or {}).get("id") or 0))
+        mons = self.monitors()
+        dispatches: list[str] = []
+        if name is not None and name != self.current_name():
+            self.leave_here()
+            dispatches = self._workspace_dispatches(mons, self.workspaces_for(self.store.offset(name)))
+        self.hypr.batch([*dispatches, f"focuswindow address:{address}"])
         if dispatches:
-            dispatches.append(f"focusmonitor {focused.name}")
-        if dispatches or cursor is not None:
-            dispatches.append(f"movecursor {cx} {cy}")
-        self.hypr.batch(dispatches)
+            self.store.touch(name)
+            self.store.save(self.store_file)
+        return name
 
     def leave(self, name: str | None, cursor: Sequence[int]) -> None:
         """Remember `cursor` as the spot to return to in meta `name` (saved by the
@@ -865,6 +897,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("goto", help="workspace N relative to the current meta (for Super+N binds)")
     s.add_argument("n", type=int)
 
+    s = sub.add_parser("focus", help="show the meta holding a window on every monitor and focus the "
+                       "window; the daemon keeps the finished marks of the windows passed on the way")
+    s.add_argument("address", help="the window's address, as `hyprctl clients` prints it (0x...)")
+
     s = sub.add_parser("moveto", help="move the focused window to slot N of the current meta")
     s.add_argument("n", type=int)
     s.add_argument("--silent", action="store_true")
@@ -1051,6 +1087,15 @@ def main(argv: Sequence[str] | None = None, hypr: Hypr | None = None) -> int:
             if reply is not None:
                 print(f"daemon: {reply}")
                 return 0 if reply in ("ok", "pong") else 1
+        if args.cmd == "focus":
+            # The daemon guards its agent tracker while the switch passes focus over other
+            # windows. No daemon = no tracker whose marks that focus could clear: go direct.
+            reply = daemon_send(f"focus {args.address}", timeout=10.0)
+            if reply is not None:
+                if not reply.startswith("ok"):
+                    raise HyprmetaError(f"daemon: {reply}")
+                print(reply[2:].strip() or "-")
+                return 0
 
         cfg = Config.load(config_path())
         store_file = state_path()
@@ -1112,6 +1157,8 @@ def main(argv: Sequence[str] | None = None, hypr: Hypr | None = None) -> int:
                 print(f"{name}: {' '.join(str(t) for t in targets)}")
         elif args.cmd == "goto":
             print(app.goto_slot(args.n))
+        elif args.cmd == "focus":
+            print(app.focus_window(args.address) or "-")
         elif args.cmd == "moveto":
             print(app.move_to_slot(args.n, silent=args.silent))
         else:  # pragma: no cover - argparse enforces the choices

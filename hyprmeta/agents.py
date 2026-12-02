@@ -267,6 +267,7 @@ class AgentTracker:
         self.current_meta: str | None = None
         self.started = time.time() if now is None else now
         self.events: list[str] = []  # human-readable finish log lines, drained by the daemon
+        self.guard: tuple[str, str | None, float] | None = None  # (target, origin, until): guard_focus
 
     # -- configuration -------------------------------------------------------
     def set_metas(self, metas: dict[str, int]) -> None:
@@ -332,17 +333,26 @@ class AgentTracker:
         return w.finish_ts > w.last_focus_ts and w.address != self.focused and w.running == 0
 
     # -- inputs -------------------------------------------------------------
+    def guard_focus(self, target: str, until: float) -> None:
+        """`hyprmeta focus` is about to pass keyboard focus over other windows on its way
+        to `target` (each monitor's workspace switch focuses one). Until `target` gets
+        focus, or `until`, only `target` and the window focused now count as seen."""
+        self.guard = (target, self.focused, until) if target != self.focused else None
+
     def focus(self, address: str | None, now: float) -> None:
         """Keyboard focus moved. Both the window left and the one entered count as seen now."""
         if address == self.focused:
             return
+        g = self.guard if self.guard and now < self.guard[2] else None
         prev = self.windows.get(self.focused) if self.focused else None
-        if prev is not None:
+        if prev is not None and (g is None or prev.address in g[:2]):
             prev.last_focus_ts = now
         self.focused = address
         cur = self.windows.get(address) if address else None
-        if cur is not None:
+        if cur is not None and (g is None or address == g[0]):
             cur.last_focus_ts = now
+        if g is None or address == g[0]:
+            self.guard = None  # arrived (or the guard ran out)
 
     def set_title(self, address: str, title: str, now: float) -> None:
         """Fast path for `windowtitlev2`: re-derive title-based states, no /proc or hyprctl."""
