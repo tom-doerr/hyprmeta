@@ -448,3 +448,92 @@ def test_a_web_tag_never_turns_a_terminal_agent_into_two(web_world):
     scan(1001.0)
     assert list(t.windows["0xa"].agents) == ["claude"]
     assert list(t.windows["0xweb"].agents) == ["web"]
+
+
+# --------------------------------------------------------------------------- #
+# Codex: a finish needs a turn end in Codex's own record (TurnEnded)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def codex_world(monkeypatch):
+    """One Codex window (0xc, ws 14 = taxes); the test answers its turn-end check."""
+    monkeypatch.setattr(ag, "window_pid_for", lambda pid, wp, max_depth=14: 100 if 100 in wp else None)
+    asked, answer = [], {"ended": True}
+
+    def turn_ended(pids, title, since):
+        asked.append((pids, title, since))
+        return answer["ended"]
+
+    t = ag.AgentTracker([4, 5, 6], {"taxes": 10}, now=1000.0, confirm_s=3.0, turn_ended=turn_ended)
+
+    def scan(now, title):
+        t.update([client("0xc", 100, 14, title)], [(200, "codex")], now,
+                 state_of=lambda kind, pids, ti: ag.title_state(kind, ti))
+
+    return t, scan, asked, answer
+
+
+def test_codex_idle_without_a_turn_end_is_flicker_not_a_finish(codex_world):
+    t, scan, asked, answer = codex_world
+    scan(1000.0, "Fix it | proj")
+    t.set_title("0xc", "⠋ Fix it | proj", 1010.0)  # the daemon restarted: every TUI reconnects
+    t.set_title("0xc", "Fix it | proj", 1012.0)
+    answer["ended"] = False
+    t.tick(1016.0)
+    w = t.windows["0xc"]
+    assert w.finish_ts == 0.0 and not t.needs_attention(w)
+    assert asked == [([200], "Fix it | proj", 1010.0 - ag.TURN_SLACK_S)]
+    assert t.events and t.events[-1].startswith("ignored: codex idle in 0xc")
+    t.tick(1030.0)
+    assert len(asked) == 1  # asked once per run, not on every tick
+
+
+def test_codex_turn_end_confirms_the_finish(codex_world):
+    t, scan, asked, answer = codex_world
+    scan(1000.0, "⠋ Fix it | proj")
+    t.set_title("0xc", "⠙ Fix it | proj", 1005.0)  # the same run: armed at 1000
+    t.set_title("0xc", "Fix it | proj", 1020.0)
+    t.tick(1024.0)
+    w = t.windows["0xc"]
+    assert (w.finish_ts, w.finished_by, w.finish_state) == (1020.0, "codex", "idle")
+    assert asked[0][2] == 1000.0 - ag.TURN_SLACK_S
+    assert t.events[-1].startswith("finished: codex idle in 0xc") and "not checked" not in t.events[-1]
+
+
+def test_codex_unknown_thread_keeps_the_stamp_and_says_so(codex_world):
+    t, scan, asked, answer = codex_world
+    answer["ended"] = None
+    scan(1000.0, "⠋ Fix it | proj")
+    t.set_title("0xc", "Fix it | proj", 1020.0)
+    t.tick(1024.0)
+    assert t.windows["0xc"].finish_ts == 1020.0
+    assert t.events[-1].endswith("(turn end not checked: thread unknown)")
+
+
+def test_approvals_and_claude_are_not_checked(codex_world, world):
+    t, scan, asked, answer = codex_world
+    answer["ended"] = False
+    scan(1000.0, "⠋ Fix it | proj")
+    t.set_title("0xc", "[ ! ] Action Required | proj", 1020.0)  # an approval is real
+    t.tick(1024.0)
+    assert t.windows["0xc"].finish_state == "waiting" and asked == []
+    ct, state, cscan = world
+    ct.turn_ended = lambda *a: pytest.fail("only Codex going idle is checked")
+    cscan(1001.0)
+    ct.set_title("0xa", "✳ done", 1002.0)
+    ct.tick(1005.5)
+    assert ct.windows["0xa"].finish_ts == 1002.0
+
+
+def test_armed_at_survives_a_daemon_restart(codex_world):
+    t, scan, asked, answer = codex_world
+    scan(1100.0, "Fix it | proj")  # the new daemon sees it idle
+    t.restore({"windows": {"0xc": {"agents": [{"kind": "codex", "state": "running", "armed": True,
+                                               "armed_at": 1050.0}]}}})
+    t.tick(1104.0)
+    assert asked[-1][2] == 1050.0 - ag.TURN_SLACK_S and t.windows["0xc"].finish_ts == 1100.0
+    assert t.snapshot(1105.0)["windows"]["0xc"]["agents"][0]["armed_at"] == 1050.0
+    t.restore({"windows": {"0xc": {"agents": [{"kind": "codex", "state": "running", "armed": True}]}}})
+    t.tick(1110.0)  # an older snapshot without armed_at: any turn end counts
+    assert asked[-1][2] == 0.0

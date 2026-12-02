@@ -30,7 +30,12 @@ Signals, cheapest first (no hooks):
 
 Attention ("finished since you looked"): an agent seen RUNNING whose state then
 stays idle/waiting for `IDLE_CONFIRM_S` (so title flicker never counts), or that
-exits, stamps its window with `finish_ts`. The window needs attention while that
+exits, stamps its window with `finish_ts`. A Codex agent going idle counts only if
+its thread's rollout records a turn end since it was seen running (`TurnEnded`,
+codex.py): a restart of Codex's app-server daemon makes every Codex title show a
+spinner for longer than that, with no turn behind it (Dec 2 2026: 14 false marks
+at 03:49). If the thread cannot be found, the stamp stands and its log line says
+the check was not possible. The window needs attention while that
 stamp is newer than the last moment the window had keyboard focus, it is not
 focused right now, and nothing in it runs again. Only focus clears it — merely
 showing its workspace does not.
@@ -47,8 +52,12 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from .cli import Hypr
+from .codex import newest_held_rollout
 
 IDLE_CONFIRM_S = 3.0
+# A turn end may be logged before the tracker sees the spinner: a short turn, or title
+# events reaching a stalled daemon late. A restart flicker has no turn end at all.
+TURN_SLACK_S = 60.0
 AGENT_COMMS = {"claude": "claude", "codex": "codex"}
 CLAUDE_IDLE = "✳"
 # Claude's title spinner, its in-TUI spinner glyphs (defensive), Codex's braille.
@@ -184,32 +193,8 @@ def window_pid_for(pid: int, window_pids: set[int], max_depth: int = 14) -> int 
     return None
 
 
-def _codex_rollouts(pid: int) -> list[str]:
-    try:
-        fds = os.listdir(f"/proc/{pid}/fd")
-    except OSError:
-        return []
-    out = []
-    for fd in fds:
-        try:
-            target = os.readlink(f"/proc/{pid}/fd/{fd}")
-        except OSError:
-            continue
-        if "/.codex/sessions/" in target and target.endswith(".jsonl"):
-            out.append(target)
-    return out
-
-
 def codex_rollout_state(pids: Iterable[int], tail_bytes: int = 65536) -> str | None:
-    best, best_mtime = None, -1.0
-    for pid in pids:
-        for path in _codex_rollouts(pid):
-            try:
-                mtime = os.stat(path).st_mtime
-            except OSError:
-                continue
-            if mtime > best_mtime:
-                best, best_mtime = path, mtime
+    best = newest_held_rollout(pids)
     if best is None:
         return None
     try:
@@ -241,6 +226,7 @@ class Agent:
     state: str | None = None  # running | idle | waiting | None (title says nothing)
     since: float = 0.0  # when `state` began
     armed: bool = False  # seen running; a stable stop (or exit) counts as a finish
+    armed_at: float = 0.0  # when it was first seen running (0 = unknown: carried over a restart)
 
 
 @dataclass
@@ -262,16 +248,20 @@ class WindowState:
 
 
 StateOf = Callable[[str, list[int], str], "str | None"]
+# (pids, title, since) -> did this Codex agent's thread end a turn at or after `since`?
+# None = cannot tell (thread unknown). The daemon passes one that reads Codex's files.
+TurnEnded = Callable[[list[int], str, float], "bool | None"]
 
 
 class AgentTracker:
     """Pure bookkeeping; the daemon feeds it clients, focus/title events and time."""
 
     def __init__(self, base: list[int], metas: dict[str, int], now: float | None = None,
-                 confirm_s: float = IDLE_CONFIRM_S) -> None:
+                 confirm_s: float = IDLE_CONFIRM_S, turn_ended: TurnEnded | None = None) -> None:
         self.base = list(base)
         self.metas = dict(metas)
         self.confirm_s = confirm_s
+        self.turn_ended = turn_ended
         self.windows: dict[str, WindowState] = {}
         self.focused: str | None = None
         self.current_meta: str | None = None
@@ -298,19 +288,34 @@ class AgentTracker:
     def _observe(self, w: WindowState, a: Agent, state: str | None, now: float) -> None:
         if state != a.state:
             a.state, a.since = state, now
-        if state == "running":
-            a.armed = True
+        if state == "running" and not a.armed:
+            a.armed, a.armed_at = True, now
         self._confirm(w, a, now)
 
     def _confirm(self, w: WindowState, a: Agent, now: float) -> None:
-        if a.armed and a.state in ("idle", "waiting") and now - a.since >= self.confirm_s:
-            a.armed = False
-            self._stamp(w, a.kind, a.state, a.since)
+        if not (a.armed and a.state in ("idle", "waiting") and now - a.since >= self.confirm_s):
+            return
+        a.armed = False
+        note = ""
+        if a.kind == "codex" and a.state == "idle" and self.turn_ended is not None:
+            # Codex's own record decides (codex.py): a daemon restart flickers every
+            # title spinner -> idle, but only a real turn writes a turn end.
+            since = a.armed_at - TURN_SLACK_S if a.armed_at else 0.0
+            ended = self.turn_ended(a.pids, w.title, since)
+            if ended is False:
+                self.events.append(
+                    f"ignored: codex idle in {w.address} (ws {w.workspace}, meta {w.meta}): {w.title[:60]!r}: "
+                    "no turn ended since it was seen running (title flicker)")
+                return
+            if ended is None:
+                note = " (turn end not checked: thread unknown)"
+        self._stamp(w, a.kind, a.state, a.since, note)
 
-    def _stamp(self, w: WindowState, kind: str, how: str, ts: float) -> None:
+    def _stamp(self, w: WindowState, kind: str, how: str, ts: float, note: str = "") -> None:
         w.finish_ts = max(w.finish_ts, ts)
         w.finished_by, w.finish_state = kind, how
-        self.events.append(f"{kind} {how} in {w.address} (ws {w.workspace}, meta {w.meta}): {w.title[:60]!r}")
+        self.events.append(f"finished: {kind} {how} in {w.address} (ws {w.workspace}, meta {w.meta}): "
+                           f"{w.title[:60]!r}{note}")
 
     def _sync_web(self, w: WindowState, now: float) -> None:
         """The web agent exists exactly while the title carries WEB_TAG (see module doc)."""
@@ -450,7 +455,8 @@ class AgentTracker:
                 "finished_by": w.finished_by, "finish_state": w.finish_state,
                 "attention": self.needs_attention(w), "running": w.running,
                 "agents": [
-                    {"kind": a.kind, "pids": a.pids, "state": a.state, "since": a.since, "armed": a.armed}
+                    {"kind": a.kind, "pids": a.pids, "state": a.state, "since": a.since, "armed": a.armed,
+                     "armed_at": a.armed_at}
                     for a in w.agents.values()
                 ],
             }
@@ -470,7 +476,8 @@ class AgentTracker:
             for oa in old.get("agents") or []:
                 a = w.agents.get(oa.get("kind")) if isinstance(oa, dict) else None
                 if a is not None and (oa.get("armed") or oa.get("state") == "running"):
-                    a.armed = True
+                    # armed_at 0 (an older snapshot) = any turn end counts as the finish
+                    a.armed, a.armed_at = True, float(oa.get("armed_at") or 0.0)
 
 
 def write_snapshot(path: Path, data: dict) -> None:

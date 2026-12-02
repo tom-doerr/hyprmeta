@@ -1,5 +1,6 @@
 import json
 import shlex
+import sqlite3
 
 import pytest
 
@@ -108,8 +109,45 @@ def test_alacritty_codex_behind_node_and_a_sandbox_helper(fakeproc):
     add(203, "codex", 202, argv=["/x/codex-linux-sandbox", "--sandbox-policy-cwd", "/"])
     add(204, "codex", 202, argv=["/x/vendor/codex"], cwd="/home/tom/git/nootropics")
     term = layout.inspect_terminal(200, kids())
-    assert term["run"] == {"kind": "codex", "session": "01a0cf81-eec0-7000-8000-000000000002"}
+    assert term["run"] == {"kind": "codex", "session": "01a0cf81-eec0-7000-8000-000000000002", "via": "fd"}
     assert term["cwd"] == "/home/tom/git/nootropics"
+
+
+class FakeThreads:
+    def __init__(self, hit=None, exc=None):
+        self.hit, self.exc, self.titles = hit, exc, []
+
+    def find(self, title):
+        self.titles.append(title)
+        if self.exc:
+            raise self.exc
+        return self.hit
+
+
+def test_codex_of_the_app_server_daemon_is_named_by_its_title(fakeproc):
+    add, kids = fakeproc
+    add(100, "ghostty", 1)
+    add(101, "sh", 100, tpgid=103)
+    add(102, "zsh", 101, tpgid=103)
+    add(103, "codex", 102, tpgid=103, argv=["/x/codex"], cwd="/home/tom/git/proj")
+    threads = FakeThreads(hit=("01a0f000-0000-7000-8000-00000000000a", "/r/x.jsonl"))
+    term = layout.inspect_terminal(100, kids(), "⠋ Fix it | proj", threads)
+    assert term["run"] == {"kind": "codex", "session": "01a0f000-0000-7000-8000-00000000000a", "via": "title"}
+    assert threads.titles == ["⠋ Fix it | proj"] and term["cwd"] == "/home/tom/git/proj"
+    # a title that names no thread: the newest rollout the process holds (faked above)
+    assert layout.inspect_terminal(100, kids(), "codex", FakeThreads())["run"]["via"] == "fd"
+    # unreadable Codex files are reported in the snapshot; the daemon's scan goes on
+    run = layout.inspect_terminal(100, kids(), "Fix it | proj",
+                                  FakeThreads(exc=sqlite3.OperationalError("database is locked")))["run"]
+    assert run["lookup_error"] == "OperationalError: database is locked" and run["via"] == "fd"
+
+
+def test_live_sessions_see_codex_threads_through_window_titles(fakeproc, monkeypatch, tmp_path):
+    monkeypatch.setattr(layout.Path, "home", lambda: tmp_path)  # no Claude sessions
+    monkeypatch.setattr(layout, "CodexThreads", lambda: FakeThreads(hit=("t-live", "/r/l.jsonl")))
+    clients = [{"class": layout.GHOSTTY, "title": "Fix it | proj"}, {"class": "chromium", "title": "a | b"}]
+    assert layout.live_sessions(clients=clients) == {"t-live"}
+    assert layout.live_sessions() == set()
 
 
 def test_terminal_without_a_program(fakeproc):

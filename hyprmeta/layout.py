@@ -26,7 +26,9 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-from .agents import _codex_rollouts
+import sqlite3
+
+from .codex import CodexThreads, newest_held_rollout
 from .cli import Hypr, HyprmetaError
 
 GHOSTTY = "com.mitchellh.ghostty"
@@ -99,17 +101,25 @@ def claude_session(pid: int) -> dict | None:
 
 
 def codex_session(pid: int) -> str | None:
-    """UUID of the NEWEST rollout the process holds open (it also holds stale ones)."""
-    best, best_mtime = None, -1.0
-    for path in _codex_rollouts(pid):
-        try:
-            mtime = os.stat(path).st_mtime
-        except OSError:
-            continue
-        if mtime > best_mtime:
-            best, best_mtime = path, mtime
-    m = ROLLOUT_UUID.search(best or "")
+    """UUID of the NEWEST rollout the process holds open (it also holds stale ones).
+    A TUI of Codex's app-server daemon holds none: `codex_thread` reads its title."""
+    m = ROLLOUT_UUID.search(newest_held_rollout([pid]) or "")
     return m.group(1) if m else None
+
+
+def codex_thread(pid: int, title: str, threads: CodexThreads | None) -> dict:
+    """The thread a Codex terminal shows: named by its title (codex.py), else the newest
+    rollout the process holds; a failed lookup is reported, never swallowed."""
+    run: dict = {"kind": "codex", "session": None}
+    if threads is not None:
+        try:
+            hit = threads.find(title)
+        except (OSError, sqlite3.Error) as exc:
+            hit, run["lookup_error"] = None, f"{type(exc).__name__}: {exc}"
+        if hit is not None:
+            return run | {"session": hit[0], "via": "title"}
+    sid = codex_session(pid)
+    return run | ({"session": sid, "via": "fd"} if sid else {})
 
 
 def _find_agent(pid: int, kids: dict[int, list[int]], depth: int = 4) -> tuple[str, int] | None:
@@ -131,7 +141,8 @@ def _find_agent(pid: int, kids: dict[int, list[int]], depth: int = 4) -> tuple[s
     return None
 
 
-def inspect_terminal(window_pid: int, kids: dict[int, list[int]]) -> dict | None:
+def inspect_terminal(window_pid: int, kids: dict[int, list[int]], title: str = "",
+                     threads: CodexThreads | None = None) -> dict | None:
     """What a terminal window runs: {cwd, run: {kind: shell|command|claude|codex, ...}}.
 
     ghostty runs `/bin/sh -c /usr/bin/zsh`, Alacritty runs zsh directly; either way
@@ -161,7 +172,7 @@ def inspect_terminal(window_pid: int, kids: dict[int, list[int]]) -> dict | None
                 "run": {"kind": "claude", "session": (sess or {}).get("session"),
                         "name": (sess or {}).get("name")}}
     if agent and agent[0] == "codex":
-        return {"cwd": _cwd(agent[1]) or _cwd(fg), "run": {"kind": "codex", "session": codex_session(agent[1])}}
+        return {"cwd": _cwd(agent[1]) or _cwd(fg), "run": codex_thread(agent[1], title, threads)}
     return {"cwd": _cwd(fg), "run": {"kind": "command", "argv": _cmdline(fg)}}
 
 
@@ -185,6 +196,7 @@ def take_snapshot(hypr: Hypr, clients: list[dict] | None = None, instance: dict 
     clients = hypr.clients() if clients is None else clients
     monitors = json.loads(hypr._run(["-j", "monitors"]))
     kids = children_map()
+    threads = CodexThreads()
     windows = []
     for c in clients:
         w = {
@@ -202,7 +214,7 @@ def take_snapshot(hypr: Hypr, clients: list[dict] | None = None, instance: dict 
             "pid": c.get("pid"),
         }
         if c.get("class") in TERMINALS and c.get("pid"):
-            w["terminal"] = inspect_terminal(int(c["pid"]), kids)
+            w["terminal"] = inspect_terminal(int(c["pid"]), kids, str(c.get("title") or ""), threads)
         windows.append(w)
     return {
         "version": VERSION,
@@ -357,9 +369,15 @@ def launch_argv(run: dict) -> list[str] | None:
     return ["zsh", "-ic", f"{inner}; exec zsh -i"]
 
 
-def live_sessions(kids: dict[int, list[int]] | None = None) -> set[str]:
-    """Claude + Codex session ids that are running right now, anywhere."""
+def live_sessions(kids: dict[int, list[int]] | None = None, clients: list[dict] | None = None) -> set[str]:
+    """Claude + Codex session ids that are running right now, anywhere. Codex TUIs of the
+    app-server daemon hold no rollout: pass the live `clients`, their titles name them."""
     out: set[str] = set()
+    if clients:
+        threads = CodexThreads()
+        for c in clients:
+            if c.get("class") in TERMINALS and (hit := threads.find(str(c.get("title") or ""))):
+                out.add(hit[0])
     sessions = Path.home() / ".claude" / "sessions"
     for f in sessions.glob("*.json") if sessions.exists() else []:
         try:

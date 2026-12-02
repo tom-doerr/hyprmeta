@@ -162,6 +162,15 @@ When a Codex title says nothing, the newest rollout `.jsonl` the process holds
 open decides (`task_started` / `task_complete`). `/proc` ancestry ties each agent
 to its terminal window; Codex's `codex-linux-sandbox` helpers are skipped.
 
+**A Codex agent going idle counts as finished only if Codex recorded a turn end.**
+When Codex's app-server daemon restarts (it updates itself), every Codex terminal
+reconnects and its title shows a spinner for a few seconds, with no turn behind it.
+So before marking a Codex window finished, hyprmeta finds the thread its title names
+(`~/.codex/session_index.jsonl` + `state_<N>.sqlite`) and checks that the rollout
+logged `task_complete` or `turn_aborted` since the agent was seen running. If not,
+the journal says `ignored: … (title flicker)` and nothing is marked. If the thread
+cannot be found, the mark stands and its log line says the check was not possible.
+
 **ChatGPT in the browser** has no process per chat, so the page itself has to
 say what it is doing. `contrib/chatgpt-status/` is a small Chromium extension
 (one content script on chatgpt.com, no permissions). While the composer shows its
@@ -251,7 +260,7 @@ what runs in its foreground:
 | idle shell | `shell` | a shell in the same directory |
 | a command (`btop`, `ssh -t nas 'tmux …'`) | its argv | the same command |
 | Claude Code | the session id from `~/.claude/sessions/<pid>.json` | `claude --resume <id>` |
-| Codex | the UUID of the newest rollout the process holds open | `codex resume <id>` |
+| Codex | the thread its title names (`<thread> \| <dir>`, as above), else the newest rollout the process holds open (`via` says which) | `codex resume <id>` |
 
 Agents and commands are started inside `zsh -ic '…; exec zsh -i'`, so the
 window keeps a shell when they exit.

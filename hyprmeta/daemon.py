@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -44,6 +45,7 @@ from .cli import (  # noqa: E402
     Store,
     config_path,
     fuzzy_score,
+    hypr_instance_dir,
     socket_path,
     state_path,
     validate_name,
@@ -58,6 +60,7 @@ from .agents import (  # noqa: E402
     write_snapshot,
 )
 from . import layout  # noqa: E402
+from .codex import CodexThreads, newest_held_rollout, turn_ended_since  # noqa: E402
 from .preview import PreviewSession, auto_commit_delay  # noqa: E402
 from .shortcuts import GlobalShortcuts  # noqa: E402
 
@@ -95,25 +98,10 @@ REFRESH_EVENTS = {
 
 
 def hypr_event_socket() -> str:
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        raise HyprmetaError("XDG_RUNTIME_DIR is not set")
-    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    if not sig:
-        hypr_dir = os.path.join(runtime, "hypr")
-        try:
-            candidates = sorted(
-                (os.path.join(hypr_dir, d) for d in os.listdir(hypr_dir)),
-                key=os.path.getmtime,
-                reverse=True,
-            )
-        except OSError as exc:
-            raise HyprmetaError(f"HYPRLAND_INSTANCE_SIGNATURE unset and {hypr_dir} unreadable: {exc}")
-        if not candidates:
-            raise HyprmetaError("HYPRLAND_INSTANCE_SIGNATURE unset and no instance dir under $XDG_RUNTIME_DIR/hypr")
-        sig = os.path.basename(candidates[0])
-        log.info("HYPRLAND_INSTANCE_SIGNATURE unset; using newest instance %s", sig)
-    return os.path.join(runtime, "hypr", sig, ".socket2.sock")
+    path = os.path.join(hypr_instance_dir(), ".socket2.sock")
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        log.info("HYPRLAND_INSTANCE_SIGNATURE unset; using newest instance %s", os.path.basename(os.path.dirname(path)))
+    return path
 
 
 class MonitorCache:
@@ -529,7 +517,8 @@ class Picker:
             log.warning("agent tracking off: %s", exc)
             return
         store = Store.load(state_path())
-        self.tracker = AgentTracker(cfg.base, store.metas)
+        self._codex_threads = CodexThreads()
+        self.tracker = AgentTracker(cfg.base, store.metas, turn_ended=self._codex_turn_ended)
         try:
             previous = json.loads(agents_file().read_text())
         except FileNotFoundError:
@@ -543,6 +532,17 @@ class Picker:
         self._on_monitors(self.cache.monitors)
         GLib.timeout_add(SCAN_INTERVAL_MS, self._periodic_scan)
         log.info("agent tracking on: %d windows, %s", len(self.tracker.windows), agents_file())
+
+    def _codex_turn_ended(self, pids: list[int], title: str, since: float) -> bool | None:
+        """The tracker's TurnEnded: Codex's own record of the thread's last turn end.
+        The title names the thread; a TUI running its own threads holds the rollout."""
+        try:
+            hit = self._codex_threads.find(title)
+            rollout = hit[1] if hit else newest_held_rollout(pids)
+            return None if rollout is None else turn_ended_since(rollout, since)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log.warning("codex turn check failed for %r: %s", title[:60], exc)
+            return None
 
     def _on_monitors(self, monitors) -> None:  # noqa: ANN001
         """Keep meta names and the current meta (display only) in sync; publish when
@@ -580,7 +580,7 @@ class Picker:
                 self.tracker.set_title(f"0x{addr.strip()}", title, now)
             elif name in ("openwindow", "closewindow", "movewindowv2"):
                 rescan = True
-        if self.tracker.visible_state() != before:
+        if self.tracker.visible_state() != before or self.tracker.events:
             self._publish(write=True)
         if rescan:
             self._request_scan()
@@ -643,8 +643,12 @@ class Picker:
 
     def _publish(self, write: bool) -> None:
         assert self.tracker is not None
+        # A stamp (or an ignored flicker) disarms an agent even when nothing visible changes
+        # (its window was marked already): persist that, or the next daemon start restores
+        # the stale `armed` and stamps the window again at its own start time.
+        write = write or bool(self.tracker.events)
         for line in self.tracker.events:
-            log.info("finished: %s", line)
+            log.info("%s", line)  # "finished: …" or "ignored: …" (agents.py)
         self.tracker.events.clear()
         if write:
             try:

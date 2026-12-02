@@ -54,6 +54,14 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
 - **`Hypr._json` parses with `strict=False`:** Hyprland writes titles into its JSON
   with raw control characters; a strict parse failed ~300 `clients` scans a day
   (Oct 26-28 2026), each one a scan the agent tracker missed.
+- **JSON queries bypass hyprctl (Dec 2 2026):** `_run_hyprctl` answers `-j` +
+  `SOCKET_QUERIES` (clients, monitors, workspaces, activewindow, activeworkspace) with
+  `hypr_request`, which reads Hyprland's `.socket.sock` until EOF. hyprctl stops at the
+  first short read (`while (sizeWritten == BUFFER_SIZE)`, hyprctl/src/main.cpp), so under
+  load `clients` came back cut off at ~36/73 KB: 90-170 failed scans a day. Never route
+  `instances` there: hyprctl answers it itself (the socket says "unknown request"; doing so
+  broke every layout snapshot for a minute). `hypr_instance_dir()` is the one lookup of
+  `$XDG_RUNTIME_DIR/hypr/<instance>` (the daemon's socket2 uses it too).
 - `hyprctl activewindow` reports the monitor ID, `monitors` gives names; the
   ID→name join lives in `Hypr.active_window_monitor`.
 - Menu protocol is dmenu-style (lines on stdin, chosen line on stdout, rc≠0 =
@@ -77,6 +85,21 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
 - State comes from the terminal TITLE first (Claude `✳`/`◐◓◑◒`, Codex braille /
   `task | dir` / `[ ! ] Action Required`), delivered as `windowtitlev2` events; the
   Codex rollout fallback must read the NEWEST open rollout (a process holds several).
+- **Codex threads live in Codex's app-server daemon** (codex-cli 0.16x on): a TUI holds no
+  rollout open, so `/proc/<pid>/fd` finds nothing. `codex.py` maps the title `<thread> |
+  <dir>` to the thread through `~/.codex/session_index.jsonl` + `state_<N>.sqlite` (stdlib
+  only, so other tools can import it without the daemon).
+- **A Codex finish needs a turn end in the rollout (Dec 2 2026, `TurnEnded`):** a daemon
+  restart (Codex updates itself) flickers every Codex title spinner -> idle for longer than
+  `IDLE_CONFIRM_S`, which marked 14-19 windows finished at once (Nov 24, Dec 2). The tracker
+  asks `turn_ended(pids, title, armed_at - TURN_SLACK_S)` before stamping a Codex `idle`:
+  False = "ignored: … (title flicker)" in the journal, no mark; None (thread unknown) = the
+  old stamp plus a note. Approvals (`waiting`) and Claude are never checked. `armed_at` is
+  persisted; 0 (older snapshot) accepts any turn end. The tracker stays pure: the daemon
+  injects the I/O (`_codex_turn_ended`), and a lookup error is logged, never raised into GLib.
+- **`_publish` writes agents.json whenever the tracker logged a stamp** (Dec 2 2026), not
+  only on a visible change: a stamp on an already-marked window disarms its agent, and an
+  unwritten disarm made every daemon restart re-stamp that window at its own start time.
 - `AgentTracker` is pure (no I/O): feed it `update()` (full scan), `set_title()`,
   `focus()`, `tick()`; publish when `visible_state()` changes. Keep it that way — the
   tests drive it with fake clients and a fake `window_pid_for`.
@@ -113,7 +136,12 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
 
 - Terminal foreground = the shell's `tpgid` (ghostty: ghostty → `sh -c zsh` → zsh; Alacritty:
   zsh directly). Claude session = `~/.claude/sessions/<pid>.json` (sessionId + cwd); Codex =
-  UUID of the NEWEST open rollout (a process holds stale ones too). Keep `inspect_terminal`
+  the thread the window TITLE names (`codex_thread`, `via: title`), else the UUID of the
+  NEWEST open rollout (`via: fd`; a process holds stale ones too). Before Dec 2 2026 every
+  daemon-hosted Codex window was saved with `session: null`, so restore skipped all of them.
+  A failed lookup is saved as `lookup_error`, never raised (the daemon's scan must go on).
+  `live_sessions(clients=…)` sees daemon-hosted Codex threads only through the live window
+  titles: pass them (`layout restore` does). Keep `inspect_terminal`
   driven by the injectable `_stat/_cmdline/_cwd` so the fake-/proc tests keep working.
 - One dir per Hyprland INSTANCE (start time + signature): a crash-reboot must never overwrite
   the pre-crash state; `--from previous` reads the last dir that is not this instance.

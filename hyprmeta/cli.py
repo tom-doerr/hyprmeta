@@ -42,7 +42,55 @@ class HyprmetaError(Exception):
 # --------------------------------------------------------------------------- #
 
 
+def hypr_instance_dir() -> str:
+    """$XDG_RUNTIME_DIR/hypr/<instance>: $HYPRLAND_INSTANCE_SIGNATURE, else the newest one."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        raise HyprmetaError("XDG_RUNTIME_DIR is not set")
+    hypr_dir = os.path.join(runtime, "hypr")
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if sig:
+        return os.path.join(hypr_dir, sig)
+    try:
+        candidates = sorted((os.path.join(hypr_dir, d) for d in os.listdir(hypr_dir)),
+                            key=os.path.getmtime, reverse=True)
+    except OSError as exc:
+        raise HyprmetaError(f"HYPRLAND_INSTANCE_SIGNATURE unset and {hypr_dir} unreadable: {exc}") from None
+    if not candidates:
+        raise HyprmetaError("HYPRLAND_INSTANCE_SIGNATURE unset and no instance dir under $XDG_RUNTIME_DIR/hypr")
+    return candidates[0]
+
+
+def hypr_request(request: str, timeout: float = 5.0) -> str:
+    """One request on Hyprland's request socket, read until Hyprland closes it.
+
+    hyprctl stops reading at the first short read (`while (sizeWritten == BUFFER_SIZE)`
+    in Hyprland 0.52's hyprctl/src/main.cpp), and under load a read returns less while
+    Hyprland is still writing: `hyprctl -j clients` came back cut off at ~36 or ~73 KB
+    90-170 times a day here (Nov 28 - Dec 2 2026), each one a failed scan. Hyprland's
+    socket is blocking, so it writes the whole reply, then closes the connection."""
+    path = os.path.join(hypr_instance_dir(), ".socket.sock")
+    chunks = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+            s.sendall(request.encode())
+            while chunk := s.recv(65536):
+                chunks.append(chunk)
+        except OSError as exc:  # TimeoutError included
+            raise HyprmetaError(f"Hyprland socket {path}, request {request!r}: {exc}") from None
+    return b"".join(chunks).decode(errors="replace")
+
+
+# Compositor queries read whole from the socket. Not `instances`: hyprctl answers that
+# itself from $XDG_RUNTIME_DIR/hypr (the socket says "unknown request").
+SOCKET_QUERIES = frozenset({"clients", "monitors", "workspaces", "activewindow", "activeworkspace"})
+
+
 def _run_hyprctl(args: Sequence[str]) -> str:
+    if len(args) == 2 and args[0] == "-j" and args[1] in SOCKET_QUERIES:
+        return hypr_request(f"j/{args[1]}")
     proc = subprocess.run(
         ["hyprctl", *args], capture_output=True, text=True, check=False
     )
@@ -956,7 +1004,7 @@ def cmd_layout(args: argparse.Namespace, hypr: Hypr) -> int:
     clients = hypr.clients()
     survivors = match_survivors(snap, clients, set())
     only = set(args.workspace) if args.workspace else None
-    plan = layout.plan_restore(snap, set(survivors), layout.live_sessions(), only)
+    plan = layout.plan_restore(snap, set(survivors), layout.live_sessions(clients=clients), only)
     print(layout.format_plan(plan))
     if args.dry_run or not plan["launch"]:
         print("dry run: nothing changed" if args.dry_run else "nothing to reopen")
