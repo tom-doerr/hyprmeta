@@ -6,10 +6,11 @@ login; a keypress only has to map it, so trigger-to-visible is bounded by the
 display's frame interval, not by code.
 
 Trigger paths, fastest first:
-  1. Hyprland global shortcuts `hyprmeta:pick` / `hyprmeta:pick-move`
+  1. Hyprland global shortcuts `hyprmeta:pick` / `hyprmeta:pick-move` /
+     `hyprmeta:pick-move-follow`
      (`bind = SUPER, SPACE, global, hyprmeta:pick`) — no process spawned.
   2. The Unix socket `$XDG_RUNTIME_DIR/hyprmeta.sock` (`toggle`, `show`,
-     `show-move`, `peek` (show without a keyboard grab), `hide`, `ping`, `quit`)
+     `show-move`, `show-move-follow`, `peek` (show without a keyboard grab), `hide`, `ping`, `quit`)
      — what `hyprmeta pick` uses.
 
 The current meta is derived from a monitor snapshot kept fresh by Hyprland's
@@ -192,6 +193,7 @@ class Picker:
         self.app: App | None = None
         self.mode = "pick"
         self.move = False
+        self.follow = False  # move mode only: Enter also switches to the target
         self.current: str | None = None
         self.rows: list[tuple[str, str, dict]] = []  # (name, age, agent summary)
         self._t_press: int | None = None
@@ -363,7 +365,9 @@ class Picker:
         self.win.resize(WIDTH, 1)
 
     # ------------------------------------------------------------- show/hide
-    def show(self, move: bool = False, t_press: int | None = None, preview: bool = True) -> None:
+    def show(
+        self, move: bool = False, t_press: int | None = None, preview: bool = True, follow: bool = False
+    ) -> None:
         self._t_press = t_press
         self._t_receipt = time.monotonic_ns()
         self._painted = False
@@ -392,6 +396,7 @@ class Picker:
         self.previewing = preview and not move and on_grid
         self.mode = "pick"
         self.move = move
+        self.follow = move and follow
         self._pick_error = None
         self._reset_entry()
         self._populate("")
@@ -412,7 +417,11 @@ class Picker:
 
     def _reset_entry(self) -> None:
         """The empty search field of the list (pick mode)."""
-        self.entry.set_placeholder_text("move window to meta workspace" if self.move else "meta workspace")
+        if self.move:
+            placeholder = "move window to meta workspace" + (" and follow" if self.follow else "")
+        else:
+            placeholder = "meta workspace"
+        self.entry.set_placeholder_text(placeholder)
         self.entry.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, SEARCH_ICON)
         self.entry.set_text("")
 
@@ -433,11 +442,11 @@ class Picker:
         GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
         self.show(preview=False)
 
-    def toggle(self, move: bool = False, t_press: int | None = None) -> None:
+    def toggle(self, move: bool = False, t_press: int | None = None, follow: bool = False) -> None:
         if self.win.get_visible():
             self.cancel()  # pressing the trigger again = close without choosing
         else:
-            self.show(move, t_press)
+            self.show(move, t_press, follow=follow)
 
     def cancel(self) -> None:
         """Close without choosing: every monitor goes back to what it showed.
@@ -843,6 +852,7 @@ class Picker:
             self._enter_new_mode()
             return
         move = move or self.move
+        follow = follow or self.follow
         if "create" in meta:
             name = str(meta["create"])
             self._run(lambda: (app.create(validate_name(name), None), self._go(name, move, follow)))
@@ -941,6 +951,8 @@ class CommandServer:
             p.show()
         elif cmd == "show-move":
             p.show(move=True)
+        elif cmd == "show-move-follow":
+            p.show(move=True, follow=True)
         elif cmd == "peek":
             p.peek()
         elif cmd == "hide":
@@ -985,15 +997,18 @@ def run() -> int:
         {
             "pick": ("Open the hyprmeta meta-workspace picker", "Super+Space"),
             "pick-move": ("Move the focused window to a meta workspace", "Super+Shift+Space"),
+            "pick-move-follow": ("Move the focused window to a meta workspace and go there", ""),
         },
-        on_pressed=lambda sid, ts: GLib.idle_add(picker.toggle, sid == "pick-move", ts),
+        on_pressed=lambda sid, ts: GLib.idle_add(
+            picker.toggle, sid in ("pick-move", "pick-move-follow"), ts, sid == "pick-move-follow"
+        ),
     )
     try:
         shortcuts.start()
     except RuntimeError as exc:
         print(f"hyprmeta: {exc}", file=sys.stderr)
         return 1
-    log.info("ready: global shortcuts hyprmeta:pick / hyprmeta:pick-move, socket %s", socket_path())
+    log.info("ready: global shortcuts hyprmeta:pick / pick-move / pick-move-follow, socket %s", socket_path())
     Gtk.main()
     # Restart=on-failure ignores a clean exit: a lost event socket must not look like `quit`.
     return 1 if picker.cache.lost else 0

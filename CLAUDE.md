@@ -37,6 +37,9 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
   go stays in the picker, not in the window you land in); anything else (untouched,
   ambiguous, arrows, text deleted) NEVER closes on its own. The user disliked the
   picker closing mid-typing on the old "1 s after any key" rule.
+- **`pick-move-follow` (user request, Dec 12 2026):** a third global shortcut / socket
+  command `show-move-follow` opens the move picker with `Picker.follow` set, so a plain
+  Enter moves the window AND switches there (`_activate` ORs it with Shift+Enter).
 - **The picker opens with NOTHING selected (user decision, Oct 22 2026):** an empty
   query selects no row in `_populate` (only an explicit `select=`, e.g. the rename
   return, does), so opening previews nothing. This retired the Oct 7 "tap the trigger

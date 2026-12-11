@@ -63,8 +63,8 @@ before it switches there; `0` turns that off.
 ## The resident picker (recommended): 3–6 ms from keypress to pixels
 
 `hyprmeta daemon` keeps a pre-built GTK layer-shell window alive and registers
-two [Hyprland global shortcuts](https://github.com/hyprwm/hyprland-protocols)
-(`hyprmeta:pick`, `hyprmeta:pick-move`). A keypress is then one Wayland event
+three [Hyprland global shortcuts](https://github.com/hyprwm/hyprland-protocols)
+(`hyprmeta:pick`, `hyprmeta:pick-move`, `hyprmeta:pick-move-follow`). A keypress is then one Wayland event
 into an already-running process — no shell, no interpreter start, no `hyprctl`.
 Measured on a 120 Hz setup: **3.4–6.3 ms keypress→draw** (the one-shot wofi
 path was ~90 ms plus a 200 ms fade).
@@ -72,6 +72,7 @@ path was ~90 ms plus a 200 ms fade).
 ```ini
 bind = $mainMod, SPACE, global, hyprmeta:pick             # open (again = back where you were)
 bind = $mainMod SHIFT, SPACE, global, hyprmeta:pick-move  # move the focused window
+bind = $mainMod CTRL, SPACE, global, hyprmeta:pick-move-follow  # move it and go there too
 ```
 
 Run it as a user service (see `contrib/hyprmeta-daemon.service`; it waits for
@@ -109,7 +110,8 @@ before; Up = the bottom one). What makes a preview an open:
 
 Other keys: type to fuzzy-filter, Up/Down/Tab to move, **Alt+Enter** moves the
 window that was focused when the picker opened, **Shift+Enter** moves it and
-follows. The move picker (`hyprmeta:pick-move`) never previews or auto-closes,
+follows. In the picker opened by `hyprmeta:pick-move-follow` a plain Enter
+already moves and follows. The move picker (both variants) never previews or auto-closes,
 because an idle timeout must not move a window by accident. The `＋ new meta
 workspace` row asks for a name.
 
@@ -139,7 +141,7 @@ The current meta comes from a monitor snapshot kept fresh through Hyprland's
 event socket, so opening the picker issues no compositor query.
 
 It also listens on `$XDG_RUNTIME_DIR/hyprmeta.sock`: `toggle`, `show`,
-`show-move`, `peek`, `hide` (= Escape, undoes a preview), `ping`, `quit`.
+`show-move`, `show-move-follow`, `peek`, `hide` (= Escape, undoes a preview), `ping`, `quit`.
 `peek` shows the picker without taking the keyboard and without previewing,
 for screenshots and tests. A normal show grabs every keystroke, including
 whatever someone is typing at that moment. `hyprmeta pick` uses the socket

@@ -1083,7 +1083,7 @@ def main(argv: Sequence[str] | None = None, hypr: Hypr | None = None) -> int:
         if args.cmd == "layout":
             return cmd_layout(args, hypr)
         if args.cmd == "pick" and not args.no_daemon:
-            reply = daemon_send("show-move" if args.move else "toggle")
+            reply = daemon_send(("show-move-follow" if args.follow else "show-move") if args.move else "toggle")
             if reply is not None:
                 print(f"daemon: {reply}")
                 return 0 if reply in ("ok", "pong") else 1
