@@ -40,6 +40,13 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
 - **`pick-move-follow` (user request, Dec 12 2026):** a third global shortcut / socket
   command `show-move-follow` opens the move picker with `Picker.follow` set, so a plain
   Enter moves the window AND switches there (`_activate` ORs it with Shift+Enter).
+- **Trigger chord is order-free + mode banner (user request, Dec 12 2026):** Shift/Ctrl
+  pressed within `CHORD_S` (0.6 s) AFTER the picker opened, before any other key, text
+  or selection, upgrades pick -> move (Shift) / move+follow (Ctrl) (`_chord_modifier`;
+  only upward; Hyprland never re-fires a bind for a modifier added after the key). A
+  capital typed as the first letter inside that window therefore also switches to move.
+  The `#mode` banner + `#outer-box.move` / `.follow` tints (amber / violet) show the mode.
+  `peek-move` / `peek-move-follow` = screenshot those without a keyboard grab.
 - **The picker opens with NOTHING selected (user decision, Oct 22 2026):** an empty
   query selects no row in `_populate` (only an explicit `select=`, e.g. the rename
   return, does), so opening previews nothing. This retired the Oct 7 "tap the trigger

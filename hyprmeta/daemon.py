@@ -10,7 +10,7 @@ Trigger paths, fastest first:
      `hyprmeta:pick-move-follow`
      (`bind = SUPER, SPACE, global, hyprmeta:pick`) — no process spawned.
   2. The Unix socket `$XDG_RUNTIME_DIR/hyprmeta.sock` (`toggle`, `show`,
-     `show-move`, `show-move-follow`, `peek` (show without a keyboard grab), `hide`, `ping`, `quit`)
+     `show-move`, `show-move-follow`, `peek`/`peek-move`/`peek-move-follow` (show without a keyboard grab), `hide`, `ping`, `quit`)
      — what `hyprmeta pick` uses.
 
 The current meta is derived from a monitor snapshot kept fresh by Hyprland's
@@ -82,6 +82,17 @@ SEARCH_ICON = "edit-find-symbolic"
 TRASH_ICON = "user-trash-symbolic"  # on rows of metas without windows: click = delete
 MARKS_GAP = 9  # px between the right-aligned marker column and the name (≈ one space)
 PLUS = "＋"  # sits in the marker column of the create / new rows
+# A modifier pressed this soon after the picker opened, before anything else,
+# counts as part of the trigger chord: thumb key then Shift = Shift then thumb key.
+CHORD_S = 0.6
+SHIFT_KEYS = (Gdk.KEY_Shift_L, Gdk.KEY_Shift_R)
+CTRL_KEYS = (Gdk.KEY_Control_L, Gdk.KEY_Control_R)
+# The banner atop the picker says what Enter will do; the pane takes the mode's tint.
+MODE_BANNERS = {
+    "go": "ɢᴏ ᴛᴏ ᴍᴇᴛᴀ",
+    "move": "ᴍᴏᴠᴇ ᴡɪɴᴅᴏᴡ · ʏᴏᴜ sᴛᴀʏ",
+    "follow": "ᴍᴏᴠᴇ ᴡɪɴᴅᴏᴡ + ꜰᴏʟʟᴏᴡ",
+}
 RENAME_HINT = "ʀᴇɴᴀᴍᴇ “{}” · ᴇɴᴛᴇʀ sᴀᴠᴇs · ᴇsᴄ ɢᴏᴇs ʙᴀᴄᴋ"
 
 # Rows that are labels, not choices (the new-name / rename hint, a rename error).
@@ -89,6 +100,14 @@ EXTRA_CSS = b"""
 #hint, #hint-error { background-color: transparent; border: 1px solid transparent; padding: 4px 14px 0 14px; }
 #hint #text { color: rgba(255, 255, 255, 0.55); text-shadow: none; }
 #hint-error #text { color: #ff9e9e; text-shadow: none; }
+#mode { padding: 0 4px 8px 4px; font-size: 12px; font-weight: bold; letter-spacing: 1px; }
+#mode { color: rgba(210, 255, 225, 0.85); }
+#outer-box.move { background-color: rgba(255, 196, 120, 0.24); border-color: rgba(255, 196, 120, 0.85); }
+#outer-box.move #mode { color: #ffc478; }
+#outer-box.move #input { border-color: rgba(255, 196, 120, 0.75); background-color: rgba(255, 196, 120, 0.14); }
+#outer-box.follow { background-color: rgba(185, 160, 255, 0.24); border-color: rgba(185, 160, 255, 0.85); }
+#outer-box.follow #mode { color: #c8b4ff; }
+#outer-box.follow #input { border-color: rgba(185, 160, 255, 0.75); background-color: rgba(185, 160, 255, 0.14); }
 #trash { background: none; border: none; box-shadow: none; padding: 0 4px; min-height: 0; }
 #trash image { color: rgba(255, 255, 255, 0.45); }
 #trash:hover image { color: #ff9e9e; }
@@ -194,6 +213,8 @@ class Picker:
         self.mode = "pick"
         self.move = False
         self.follow = False  # move mode only: Enter also switches to the target
+        self._shown_at = 0.0
+        self._chord_open = False
         self.current: str | None = None
         self.rows: list[tuple[str, str, dict]] = []  # (name, age, agent summary)
         self._t_press: int | None = None
@@ -242,6 +263,11 @@ class Picker:
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         outer.set_name("outer-box")
+        self.outer = outer
+        self.banner = Gtk.Label()
+        self.banner.set_name("mode")
+        self.banner.set_xalign(0.0)
+        outer.pack_start(self.banner, False, False, 0)
         self.entry = Gtk.Entry()
         self.entry.set_name("input")
         self.entry.set_placeholder_text("meta workspace")
@@ -397,12 +423,58 @@ class Picker:
         self.mode = "pick"
         self.move = move
         self.follow = move and follow
+        self._shown_at = time.monotonic()
+        self._chord_open = True  # until CHORD_S passes or any other key/selection
+        self._show_mode()
         self._pick_error = None
         self._reset_entry()
         self._populate("")
         self.win.show()
         self.win.set_focus(None)  # placeholder stays visible until the first keystroke
         GLib.idle_add(self._after_show)  # preview after the first paint, not before it
+
+    def _mode_key(self) -> str:
+        return "follow" if self.follow else "move" if self.move else "go"
+
+    def _show_mode(self) -> None:
+        """Banner text + pane tint for the current mode (pick / move / move+follow)."""
+        key = self._mode_key()
+        self.banner.set_text(MODE_BANNERS[key])
+        ctx = self.outer.get_style_context()
+        for cls in ("move", "follow"):
+            (ctx.add_class if cls == key else ctx.remove_class)(cls)
+        if self.mode == "pick" and not self.entry.get_text():
+            self._reset_entry()
+
+    def _upgrade_mode(self, follow: bool) -> None:
+        """A modifier completed the trigger chord AFTER the thumb key: switch to
+        move (Shift) or move+follow (Ctrl). Only ever upward, never back to pick."""
+        if follow and self.follow or not follow and self.move:
+            return
+        self.move = True
+        self.follow = self.follow or follow
+        # Move mode never previews (an idle auto-commit must not move a window);
+        # the chord window closes before any selection, so nothing is shown yet.
+        self.previewing = False
+        self._disarm_timer()
+        log.info("trigger chord: modifier after the key -> %s", self._mode_key())
+        self._show_mode()
+
+    def _chord_modifier(self, key: int) -> bool:
+        """True if `key` is a Shift/Ctrl press that belongs to the trigger chord."""
+        if not self._chord_open:
+            return False
+        if time.monotonic() - self._shown_at > CHORD_S or self.entry.get_text() or self.list.get_selected_row():
+            self._chord_open = False
+            return False
+        if key in SHIFT_KEYS:
+            self._upgrade_mode(follow=False)
+            return True
+        if key in CTRL_KEYS:
+            self._upgrade_mode(follow=True)
+            return True
+        self._chord_open = False  # any other key ends the chord
+        return False
 
     def _after_show(self) -> bool:
         # Where the cursor is in the meta you are leaving: a committed switch
@@ -434,13 +506,13 @@ class Picker:
         # a peek() dropped the keyboard grab; every real show must have it back
         GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.EXCLUSIVE)
 
-    def peek(self) -> None:
+    def peek(self, move: bool = False, follow: bool = False) -> None:
         """Show WITHOUT taking the keyboard and without previewing — for screenshots
         and tests. A normal show grabs the keyboard exclusively, so an automated
         screenshot swallows whatever the user is typing (it happened), and a
         preview would switch the user's workspaces."""
         GtkLayerShell.set_keyboard_mode(self.win, GtkLayerShell.KeyboardMode.NONE)
-        self.show(preview=False)
+        self.show(move=move, preview=False, follow=follow)
 
     def toggle(self, move: bool = False, t_press: int | None = None, follow: bool = False) -> None:
         if self.win.get_visible():
@@ -791,6 +863,8 @@ class Picker:
             elif key not in (Gdk.KEY_Down, Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Up):
                 return False  # editing keys go to the entry; Tab must not move focus out of it
             return True
+        if self.mode == "pick" and self._chord_modifier(key):
+            return True
         if self.mode == "pick":
             # Any key restarts the pause before a unique match opens; text keys
             # re-arm again on `changed`.
@@ -953,8 +1027,8 @@ class CommandServer:
             p.show(move=True)
         elif cmd == "show-move-follow":
             p.show(move=True, follow=True)
-        elif cmd == "peek":
-            p.peek()
+        elif cmd in ("peek", "peek-move", "peek-move-follow"):
+            p.peek(move=cmd != "peek", follow=cmd == "peek-move-follow")
         elif cmd == "hide":
             p.cancel()  # close without choosing: previews are undone
         elif cmd == "ping":

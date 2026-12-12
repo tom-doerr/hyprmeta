@@ -81,3 +81,52 @@ def test_a_closed_socket_marks_the_cache_lost_and_quits(socket2, monkeypatch):
     conn.close()  # what Hyprland does to a listener that overflowed its queue
     pump_until(lambda: quits)
     assert cache.lost == "Hyprland event socket EOF"
+
+
+class _ChordStub:
+    """Just enough of a Picker for the trigger-chord logic (no GTK window)."""
+
+    _chord_modifier = daemon.Picker._chord_modifier
+    _upgrade_mode = daemon.Picker._upgrade_mode
+    _mode_key = daemon.Picker._mode_key
+
+    def __init__(self, text="", selected=None, age=0.0):
+        self.move = self.follow = False
+        self.previewing = True
+        self._chord_open = True
+        self._shown_at = time.monotonic() - age
+        self.entry = SimpleNamespace(get_text=lambda: text)
+        self.list = SimpleNamespace(get_selected_row=lambda: selected)
+        self.shown = []
+
+    def _disarm_timer(self):
+        pass
+
+    def _show_mode(self):
+        self.shown.append(self._mode_key())
+
+
+def test_shift_right_after_the_trigger_switches_to_move():
+    p = _ChordStub()
+    assert p._chord_modifier(daemon.Gdk.KEY_Shift_L)
+    assert (p.move, p.follow, p.previewing, p.shown) == (True, False, False, ["move"])
+
+
+def test_ctrl_after_the_trigger_moves_and_follows_and_shift_never_downgrades():
+    p = _ChordStub()
+    assert p._chord_modifier(daemon.Gdk.KEY_Control_R)
+    p._chord_modifier(daemon.Gdk.KEY_Shift_L)
+    assert (p.move, p.follow, p.shown) == (True, True, ["follow"])
+
+
+def test_a_late_modifier_or_one_after_typing_is_just_a_modifier():
+    for p in (_ChordStub(age=daemon.CHORD_S + 0.1), _ChordStub(text="t"), _ChordStub(selected=object())):
+        assert not p._chord_modifier(daemon.Gdk.KEY_Shift_L)
+        assert not p.move and p._chord_open is False
+
+
+def test_any_other_key_closes_the_chord():
+    p = _ChordStub()
+    assert not p._chord_modifier(daemon.Gdk.KEY_a)
+    assert not p._chord_modifier(daemon.Gdk.KEY_Shift_L)
+    assert not p.move

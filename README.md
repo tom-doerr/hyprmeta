@@ -111,7 +111,9 @@ before; Up = the bottom one). What makes a preview an open:
 Other keys: type to fuzzy-filter, Up/Down/Tab to move, **Alt+Enter** moves the
 window that was focused when the picker opened, **Shift+Enter** moves it and
 follows. In the picker opened by `hyprmeta:pick-move-follow` a plain Enter
-already moves and follows. The move picker (both variants) never previews or auto-closes,
+already moves and follows. The modifier may also come just AFTER the key
+(within 0.6 s, before typing): the picker then switches mode. A banner atop the
+pane names the mode, and the pane turns amber (move) or violet (move + follow). The move picker (both variants) never previews or auto-closes,
 because an idle timeout must not move a window by accident. The `＋ new meta
 workspace` row asks for a name.
 
@@ -141,7 +143,7 @@ The current meta comes from a monitor snapshot kept fresh through Hyprland's
 event socket, so opening the picker issues no compositor query.
 
 It also listens on `$XDG_RUNTIME_DIR/hyprmeta.sock`: `toggle`, `show`,
-`show-move`, `show-move-follow`, `peek`, `hide` (= Escape, undoes a preview), `ping`, `quit`.
+`show-move`, `show-move-follow`, `peek` (also `peek-move`, `peek-move-follow`), `hide` (= Escape, undoes a preview), `ping`, `quit`.
 `peek` shows the picker without taking the keyboard and without previewing,
 for screenshots and tests. A normal show grabs every keystroke, including
 whatever someone is typing at that moment. `hyprmeta pick` uses the socket
