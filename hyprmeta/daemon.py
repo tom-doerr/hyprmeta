@@ -52,6 +52,7 @@ from .cli import (  # noqa: E402
     validate_name,
 )
 from .agents import (  # noqa: E402
+    OUR_TAGS,
     AgentTracker,
     actual_tags,
     agents_file,
@@ -60,7 +61,7 @@ from .agents import (  # noqa: E402
     marks_markup,
     write_snapshot,
 )
-from . import layout  # noqa: E402
+from . import layout, usage  # noqa: E402
 from .codex import CodexThreads, newest_held_rollout, turn_ended_since  # noqa: E402
 from .preview import PreviewSession, auto_commit_delay  # noqa: E402
 from .shortcuts import GlobalShortcuts  # noqa: E402
@@ -221,6 +222,8 @@ class Picker:
         self._t_receipt: int | None = None
         self._painted = True
         self.tracker: AgentTracker | None = None
+        self.usage: usage.UsageTracker | None = None  # how long since each window was used
+        self._sampling = False  # a usage sample is being taken on its thread
         self._tags: dict[str, set[str]] = {}
         self._scan_pending = False
         self.session: PreviewSession | None = None
@@ -610,7 +613,17 @@ class Picker:
         except (OSError, ValueError) as exc:
             log.warning("ignoring unreadable agent snapshot %s: %s", agents_file(), exc)
             previous = None
+        if cfg.stale_after_h > 0:
+            try:
+                known = usage.load(usage.usage_file())
+            except (OSError, ValueError) as exc:
+                log.warning("ignoring unreadable window ages %s: %s", usage.usage_file(), exc)
+                known = None
+            self.usage = usage.UsageTracker(cfg.stale_after_h * 3600, cfg.stale_full_h * 3600, known)
         self._full_scan(restore=previous)
+        if self.usage is not None:
+            self._sample_usage()
+            GLib.timeout_add_seconds(usage.SAMPLE_INTERVAL_S, self._sample_usage)
         self.cache.on_events = self._on_hypr_events
         self.cache.on_refresh = self._on_monitors
         self._on_monitors(self.cache.monitors)
@@ -676,9 +689,13 @@ class Picker:
             if name == "activewindowv2":
                 addr = payload.strip()
                 self.tracker.focus(f"0x{addr}" if addr else None, now)
+                if self.usage is not None:
+                    self.usage.focus(self.tracker.focused, now)
             elif name == "windowtitlev2":
                 addr, _, title = payload.partition(",")
                 self.tracker.set_title(f"0x{addr.strip()}", title, now)
+                if self.usage is not None:
+                    self.usage.changed(f"0x{addr.strip()}", now)
             elif name in ("openwindow", "closewindow", "movewindowv2"):
                 rescan = True
         if self.tracker.visible_state() != before or self.tracker.events:
@@ -716,13 +733,68 @@ class Picker:
         self.tracker.update(clients, find_agent_processes(), time.time())
         if restore is not None:
             self.tracker.restore(restore)
+        if self.usage is not None:
+            self.usage.update(clients, self.tracker.focused, time.time())
         # Diff against the tags Hyprland really has, so a restart or a stray
         # manual tag can never leave a stale border behind.
-        self._tags = actual_tags(clients)
+        self._tags = actual_tags(clients, OUR_TAGS | frozenset(usage.STALE_TAGS))
         self._publish(write=restore is not None or self.tracker.visible_state() != before)
         self._scans += 1
         if self._snapshot_due or self._scans % SNAPSHOT_EVERY_SCANS == 0:
             self._save_layout(clients)
+
+    def _sample_usage(self) -> bool:
+        """Every SAMPLE_INTERVAL_S: see which windows' content changed. /proc and the
+        captures run on a thread; a stalled compositor must not stall the picker."""
+        if self._sampling:
+            log.warning("window usage: the previous sample is still running, skipping this one")
+            return True
+        try:
+            clients = self.hypr.clients()
+            visible = {m.active_ws for m in self.hypr.monitors()}
+        except (HyprmetaError, ValueError) as exc:
+            log.warning("window usage sample failed: %s", exc)
+            return True
+        self._sampling = True
+
+        def work() -> None:
+            samples, errors = {}, []
+            try:
+                samples, errors = usage.sample(clients, visible)
+            except Exception as exc:  # noqa: BLE001 - reported; `_sampling` must be reset
+                errors = [f"{type(exc).__name__}: {exc}"]
+            GLib.idle_add(self._on_usage_sample, clients, samples, errors)
+
+        threading.Thread(target=work, name="usage-sample", daemon=True).start()
+        return True  # keep repeating
+
+    def _on_usage_sample(self, clients: list[dict], samples: dict, errors: list[str]) -> bool:
+        assert self.usage is not None and self.tracker is not None
+        self._sampling = False
+        for line in errors:
+            log.warning("window usage: %s", line)
+        self.usage.feed(samples, time.time())
+        if samples:
+            order = {str(c["address"]): int(c.get("focusHistoryID", 0)) for c in clients}
+            finished = {a: w.finish_ts for a, w in self.tracker.windows.items()}
+            if self.usage.estimate(samples, order, finished):
+                log.info("window usage: first run, estimated the age of %d windows", len(self.usage.windows))
+            try:
+                write_snapshot(usage.usage_file(), self.usage.snapshot())
+            except OSError as exc:
+                log.warning("cannot write %s: %s", usage.usage_file(), exc)
+        self._publish(write=False)
+        return False  # one-shot idle callback
+
+    def _tags_wanted(self) -> dict[str, set[str]]:
+        """An agent's state (unread, working) wins over the window's age."""
+        assert self.tracker is not None
+        wanted = self.tracker.tags_wanted()
+        if self.usage is not None:
+            for addr, tag in self.usage.tags(time.time()).items():
+                if addr in wanted and not wanted[addr]:
+                    wanted[addr] = {tag}
+        return wanted
 
     def _save_layout(self, clients: list[dict]) -> None:
         """Keep ~/.local/state/hyprmeta/layouts current: written only when the layout
@@ -757,7 +829,7 @@ class Picker:
             except OSError as exc:
                 log.warning("cannot write %s: %s", agents_file(), exc)
         try:
-            self._tags = apply_tags(self.hypr, self.tracker.tags_wanted(), self._tags)
+            self._tags = apply_tags(self.hypr, self._tags_wanted(), self._tags)
         except HyprmetaError as exc:
             log.warning("tagwindow failed: %s", exc)
 

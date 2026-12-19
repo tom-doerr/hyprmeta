@@ -227,6 +227,10 @@ class Config:
     # Typed text that matches exactly one meta switches after this pause, so the
     # rest of a name typed in one go stays in the picker. 0 = wait for Enter.
     unique_commit_s: float = 0.25
+    # Border of a window nobody used: starts to change after stale_after_h hours,
+    # reaches the last colour at stale_full_h. stale_after_h 0 = off.
+    stale_after_h: float = 4.0
+    stale_full_h: float = 168.0
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -245,12 +249,18 @@ class Config:
         unique_commit_s = float(data.get("unique_commit_s", 0.25))
         if unique_commit_s < 0:
             raise HyprmetaError(f"{path}: `unique_commit_s` must be >= 0 (0 disables it)")
+        stale_after_h = float(data.get("stale_after_h", 4.0))
+        stale_full_h = float(data.get("stale_full_h", 168.0))
+        if stale_after_h < 0 or stale_full_h <= stale_after_h:
+            raise HyprmetaError(f"{path}: need 0 <= `stale_after_h` < `stale_full_h` (stale_after_h 0 = off)")
         return cls(
             base=base,
             step=step,
             menu=str(data.get("menu", DEFAULT_MENU)),
             menu_new=str(data.get("menu_new", DEFAULT_MENU_NEW)),
             unique_commit_s=unique_commit_s,
+            stale_after_h=stale_after_h,
+            stale_full_h=stale_full_h,
         )
 
     def save(self, path: Path) -> None:
@@ -258,7 +268,8 @@ class Config:
         path.write_text(
             json.dumps(
                 {"base": self.base, "step": self.step, "menu": self.menu, "menu_new": self.menu_new,
-                 "unique_commit_s": self.unique_commit_s},
+                 "unique_commit_s": self.unique_commit_s,
+                 "stale_after_h": self.stale_after_h, "stale_full_h": self.stale_full_h},
                 indent=2,
             )
             + "\n"

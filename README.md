@@ -45,7 +45,9 @@ hyprmeta switch -        # back to the previous one
   "step": 10,
   "menu": "wofi --dmenu --conf {assets}/wofi.conf --style {assets}/wofi.css --prompt \"meta workspace\"",
   "menu_new": "wofi --dmenu --conf {assets}/wofi.conf --style {assets}/wofi-new.css --exec-search -D dynamic_lines=true -D lines=3 --prompt \"＋ name for the new meta workspace\"",
-  "unique_commit_s": 0.25
+  "unique_commit_s": 0.25,
+  "stale_after_h": 4,
+  "stale_full_h": 168
 }
 ```
 
@@ -250,6 +252,33 @@ the daemon logs every finish (`journalctl --user -u hyprmeta-daemon | grep finis
 
 Not covered: agents inside tmux, or over ssh. Their processes do not descend
 from the terminal window.
+
+## Unused windows: the border turns orange
+
+The daemon also tracks how long each window has gone unused and tags it
+`stale-1` .. `stale-8`: from `stale_after_h` (4 h) to `stale_full_h` (7 days) on a
+log scale, `stale_after_h: 0` = off. Two window rules per tag turn the grey
+border orange step by step, so windows worth closing stand out. An agent tag wins
+over the age.
+
+A window counts as used while it
+- holds keyboard focus for 5 s (the cursor crossing it is not enough), or
+- keeps changing: changes at most 10 min apart, for longer than 45 s. A lone redraw
+  (resize, workspace switch) does not count.
+
+Changes are read from the pty's modification time for terminals (also on hidden
+workspaces). Other windows: title changes, and once a minute a hash of the pixels
+(`grim`) while the window is visible; no image is stored. A terminal showing tmux
+never looks unchanged: tmux redraws its clock.
+
+```ini
+# for N = 1..8, the inactive colour going from the normal grey to orange:
+windowrule = match:tag stale-N, border_color v0.52-drops-this rgba(33ccffee) rgba(<colour N>)
+windowrule = match:tag stale-N, border_color v0.52-drops-this rgba(33ccffee) rgba(00ff99ee) 45deg
+```
+
+The second rule is the normal active gradient: a focused window looks as always.
+Ages are in `$XDG_RUNTIME_DIR/hyprmeta/usage.json` and survive a daemon restart.
 
 ## Layout snapshots: where every window is, what every terminal runs
 

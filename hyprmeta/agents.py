@@ -497,10 +497,10 @@ def write_snapshot(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def actual_tags(clients: Iterable[dict]) -> dict[str, set[str]]:
+def actual_tags(clients: Iterable[dict], ours: frozenset[str] = OUR_TAGS) -> dict[str, set[str]]:
     """Our tags as the compositor has them (a trailing `*` marks rule-set tags)."""
     return {
-        str(c.get("address")): {t.rstrip("*") for t in (c.get("tags") or []) if t.rstrip("*") in OUR_TAGS}
+        str(c.get("address")): {t.rstrip("*") for t in (c.get("tags") or []) if t.rstrip("*") in ours}
         for c in clients
     }
 

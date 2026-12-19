@@ -150,6 +150,22 @@ machine-specific detail (monitor descriptions, hostnames) OUT of this repo.
   failed frame (it waits for a frame callback that needs a commit). Verify with
   `WAYLAND_DEBUG=1` and the `create_immed(..., w, h, ...)` lines.
 
+## Unused windows (`hyprmeta/usage.py`, user request Dec 19 2026)
+
+- Tags `stale-1..8` = hours since a window was used; meaning: "candidate for closing".
+  "Used" = focus held `DWELL_S`, or content that KEEPS changing (user: "if they keep
+  updating it might be something I do use"). Keep `SUSTAIN_S`: a Codex daemon restart redraws
+  every idle Codex terminal at once and would reset them all.
+- Terminals: pty mtime (the kernel moves it in 8 s steps on every write, hidden or not).
+  Others: title events + a `grim` pixel hash while visible. `UsageTracker` is pure; `sample()`
+  (/proc, grim) runs on a thread, never on the GTK loop.
+- Agent tags win (`Picker._tags_wanted`), so a window never has both kinds. `actual_tags` must
+  be given `STALE_TAGS` too, or a daemon restart strands old ones.
+- Colours live in the user's hyprland.conf, one rule pair per level: changing `LEVELS` means
+  changing the rules. `setprop inactive_border_color` is no alternative: it outranks every rule
+  (hides agent-done) and cannot be unset.
+- Known gap: tmux redraws its status clock, so a tmux window never goes stale.
+
 ## Layout snapshots + restore (`layout.py`, `restore.py`)
 
 - Terminal foreground = the shell's `tpgid` (ghostty: ghostty → `sh -c zsh` → zsh; Alacritty:
